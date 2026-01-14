@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Chess Master Pro - 雲端版</title>
+    <style>
+        body { background: #1a1a1a; color: #fff; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; margin: 0; padding: 20px; touch-action: manipulation; }
+        #status { font-size: 20px; color: #9ab44d; font-weight: bold; margin-bottom: 10px; height: 30px; }
+        canvas { border: 4px solid #333; border-radius: 4px; max-width: 100%; height: auto; box-shadow: 0 5px 25px rgba(0,0,0,0.5); }
+        .controls { margin-top: 15px; display: flex; gap: 10px; }
+        button { padding: 12px 20px; font-size: 16px; border: none; border-radius: 4px; background: #444; color: white; cursor: pointer; }
+        button:active { background: #666; }
+        #move-logger { margin-top: 20px; width: 100%; max-width: 480px; height: 120px; background: #262626; padding: 10px; border-radius: 4px; overflow-y: auto; font-family: monospace; font-size: 14px; border: 1px solid #444; }
+        .move-row { border-bottom: 1px solid #333; padding: 4px 0; }
+    </style>
+</head>
+<body>
+
+<div id="status">你的回合 (白棋)</div>
+<canvas id="chessBoard" width="480" height="480"></canvas>
+
+<div class="controls">
+    <button onclick="undoMove()">↩ 悔棋</button>
+    <button onclick="location.reload()">🔄 重開</button>
+</div>
+
+<div id="move-logger">
+    <div style="color: #666; margin-bottom: 5px;">[ 棋譜紀錄 ]</div>
+    <div id="moves-list"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('chessBoard');
+const ctx = canvas.getContext('2d');
+const size = 60;
+let board = [
+    ['r','n','b','q','k','b','n','r'],
+    ['p','p','p','p','p','p','p','p'],
+    ['.','.','.','.','.','.','.','.'],
+    ['.','.','.','.','.','.','.','.'],
+    ['.','.','.','.','.','.','.','.'],
+    ['.','.','.','.','.','.','.','.'],
+    ['P','P','P','P','P','P','P','P'],
+    ['R','N','B','Q','K','B','N','R']
+];
+let history = [];
+let selected = null;
+let legalMoves = [];
+
+const pVal = { 'p': 100, 'n': 320, 'b': 330, 'r': 500, 'q': 900, 'k': 20000 };
+const isAI = p => p !== '.' && p === p.toLowerCase();
+const isPlayer = p => p !== '.' && p === p.toUpperCase();
+
+// --- 邏輯核心 ---
+function getMoves(r, c, b) {
+    const p = b[r][c]; if (p === '.') return [];
+    const type = p.toLowerCase();
+    const moves = [];
+    const inB = (nr, nc) => nr>=0 && nr<8 && nc>=0 && nc<8;
+
+    if (type === 'p') {
+        let dir = isAI(p) ? 1 : -1;
+        if (inB(r+dir, c) && b[r+dir][c] === '.') moves.push([r+dir, c]);
+        [-1,1].forEach(dc => {
+            if (inB(r+dir, c+dc) && b[r+dir][c+dc] !== '.' && (isAI(p)?isPlayer(b[r+dir][c+dc]):isAI(b[r+dir][c+dc])))
+                moves.push([r+dir, c+dc]);
+        });
+    } else {
+        let dirs = (type==='n')?[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]:(type==='b')?[[1,1],[1,-1],[-1,1],[-1,-1]]:(type==='r')?[[0,1],[0,-1],[1,0],[-1,0]]:[[1,1],[1,-1],[-1,1],[-1,-1],[0,1],[0,-1],[1,0],[-1,0]];
+        let limit = "nk".includes(type) ? 1 : 8;
+        dirs.forEach(d => {
+            for(let i=1; i<=limit; i++) {
+                let nr=r+d[0]*i, nc=c+d[1]*i;
+                if (!inB(nr, nc)) break;
+                if (b[nr][nc] === '.') moves.push([nr, nc]);
+                else { if (isAI(p)?isPlayer(b[nr][nc]):isAI(b[nr][nc])) moves.push([nr, nc]); break; }
+            }
+        });
+    }
+    return moves;
+}
+
+function evaluate(b) {
+    let s = 0;
+    for(let r=0; r<8; r++) for(let c=0; c<8; c++) {
+        let p = b[r][c]; if(p==='.') continue;
+        s += isAI(p) ? pVal[p.toLowerCase()] : -pVal[p.toLowerCase()];
+    }
+    return s;
+}
+
+function minimax(depth, alpha, beta, isMax, b) {
+    if (depth === 0) return evaluate(b);
+    let moves = [];
+    for(let r=0; r<8; r++) for(let c=0; c<8; c++) 
+        if (isMax ? isAI(b[r][c]) : isPlayer(b[r][c]))
+            getMoves(r, c, b).forEach(m => moves.push({f:[r,c], t:m}));
+    
+    if (isMax) {
+        let v = -Infinity;
+        for(let m of moves) {
+            let tmp = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = b[m.f[0]][m.f[1]]; b[m.f[0]][m.f[1]] = '.';
+            v = Math.max(v, minimax(depth-1, alpha, beta, false, b));
+            b[m.f[0]][m.f[1]] = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = tmp;
+            alpha = Math.max(alpha, v); if (beta <= alpha) break;
+        }
+        return v;
+    } else {
+        let v = Infinity;
+        for(let m of moves) {
+            let tmp = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = b[m.f[0]][m.f[1]]; b[m.f[0]][m.f[1]] = '.';
+            v = Math.min(v, minimax(depth-1, alpha, beta, true, b));
+            b[m.f[0]][m.f[1]] = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = tmp;
+            beta = Math.min(beta, v); if (beta <= alpha) break;
+        }
+        return v;
+    }
+}
+
+function logMove(p, fR, fC, tR, tC) {
+    const files = 'abcdefgh';
+    const notation = `${p.toUpperCase()} ${files[fC]}${8-fR} → ${files[tC]}${8-tR}`;
+    const div = document.createElement('div');
+    div.className = 'move-row';
+    div.innerText = notation;
+    const list = document.getElementById('moves-list');
+    list.prepend(div);
+}
+
+function aiTurn() {
+    let best = -Infinity, bestM = null;
+    let moves = [];
+    for(let r=0; r<8; r++) for(let c=0; c<8; c++) if(isAI(board[r][c]))
+        getMoves(r, c, board).forEach(m => moves.push({f:[r,c], t:m}));
+    
+    moves.forEach(m => {
+        let tmp = board[m.t[0]][m.t[1]]; board[m.t[0]][m.t[1]] = board[m.f[0]][m.f[1]]; board[m.f[0]][m.f[1]] = '.';
+        let v = minimax(3, -Infinity, Infinity, false, board);
+        board[m.f[0]][m.f[1]] = board[m.t[0]][m.t[1]]; board[m.t[0]][m.t[1]] = tmp;
+        if (v > best) { best = v; bestM = m; }
+    });
+    if (bestM) {
+        logMove(board[bestM.f[0]][bestM.f[1]], bestM.f[0], bestM.f[1], bestM.t[0], bestM.t[1]);
+        board[bestM.t[0]][bestM.t[1]] = board[bestM.f[0]][bestM.f[1]]; board[bestM.f[0]][bestM.f[1]] = '.';
+    }
+    document.getElementById('status').innerText = "你的回合 (白棋)";
+    draw();
+}
+
+function undoMove() {
+    if (history.length > 0) {
+        board = history.pop();
+        draw();
+        document.getElementById('moves-list').firstChild?.remove();
+        document.getElementById('moves-list').firstChild?.remove();
+    }
+}
+
+function draw() {
+    const icons = {'p':'♟','q':'♛','r':'♜','n':'♞','b':'♝','k':'♚','P':'♙','Q':'♕','R':'♖','N':'♘','B':'♗','K':'♔'};
+    ctx.clearRect(0,0,480,480);
+    for (let r=0; r<8; r++) {
+        for (let c=0; c<8; c++) {
+            ctx.fillStyle = (r+c)%2===0 ? "#ebecd0" : "#779556";
+            ctx.fillRect(c*size, r*size, size, size);
+            if (selected && selected.r === r && selected.c === c) {
+                ctx.fillStyle = "rgba(255, 255, 0, 0.4)"; ctx.fillRect(c*size, r*size, size, size);
+            }
+            let p = board[r][c];
+            if (p !== '.') {
+                ctx.fillStyle = isAI(p) ? "#000" : "#fff";
+                ctx.font = "45px Serif"; ctx.textAlign = "center";
+                ctx.fillText(icons[p], c*size+size/2, r*size+size/2+15);
+            }
+        }
+    }
+    legalMoves.forEach(m => {
+        ctx.beginPath(); ctx.arc(m[1]*size+size/2, m[0]*size+size/2, 6, 0, 7);
+        ctx.fillStyle = "rgba(0,0,0,0.2)"; ctx.fill();
+    });
+}
+
+canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    const scale = 480 / rect.width;
+    const c = Math.floor((x * scale) / size), r = Math.floor((y * scale) / size);
+
+    if (selected && legalMoves.some(m => m[0] === r && m[1] === c)) {
+        history.push(JSON.parse(JSON.stringify(board)));
+        logMove(board[selected.r][selected.c], selected.r, selected.c, r, c);
+        board[r][c] = board[selected.r][selected.c]; board[selected.r][selected.c] = '.';
+        selected = null; legalMoves = []; draw();
+        document.getElementById('status').innerText = "AI 思考中...";
+        setTimeout(aiTurn, 300);
+    } else if (isPlayer(board[r][c])) {
+        selected = {r, c}; legalMoves = getMoves(r, c, board); draw();
+    }
+});
+draw();
+</script>
+</body>
+</html>
