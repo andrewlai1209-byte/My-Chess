@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Chess Master - 究極進化版</title>
+    <style>
+        :root { --wood-light: #f0d9b5; --wood-dark: #b58863; --highlight: rgba(255, 255, 0, 0.4); }
+        body { background: #121212; color: #fff; font-family: 'Segoe UI', sans-serif; display: flex; flex-direction: column; align-items: center; margin: 0; padding: 10px; }
+        #status { font-size: 18px; color: #e0e0e0; margin: 10px 0; font-weight: 500; height: 24px; }
+        .board-container { position: relative; box-shadow: 0 10px 50px rgba(0,0,0,0.8); border: 8px solid #3e2723; border-radius: 4px; }
+        canvas { display: block; max-width: 90vw; max-height: 90vw; }
+        .controls { margin-top: 15px; display: flex; gap: 15px; width: 100%; max-width: 480px; }
+        button { flex: 1; padding: 12px; font-size: 16px; border: none; border-radius: 8px; background: #3e2723; color: #f0d9b5; font-weight: bold; box-shadow: 0 4px 0 #261405; }
+        button:active { transform: translateY(2px); box-shadow: 0 2px 0 #261405; }
+        #move-logger { margin-top: 15px; width: 95%; max-width: 480px; height: 100px; background: rgba(0,0,0,0.3); padding: 10px; border-radius: 8px; font-size: 13px; overflow-y: auto; border: 1px solid #333; }
+        .move-row { color: #f0d9b5; border-bottom: 1px solid #222; padding: 3px 0; }
+    </style>
+</head>
+<body>
+
+<div id="status">您的回合</div>
+<div class="board-container">
+    <canvas id="chessBoard" width="480" height="480"></canvas>
+</div>
+
+<div class="controls">
+    <button onclick="undoMove()">↩ 悔棋回溯</button>
+    <button onclick="location.reload()">🔄 重新開局</button>
+</div>
+
+<div id="move-logger">
+    <div id="moves-list"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('chessBoard');
+const ctx = canvas.getContext('2d');
+const size = 60;
+let board = [
+    ['r','n','b','q','k','b','n','r'],
+    ['p','p','p','p','p','p','p','p'],
+    ['.','.','.','.','.','.','.','.'],
+    ['.','.','.','.','.','.','.','.'],
+    ['.','.','.','.','.','.','.','.'],
+    ['.','.','.','.','.','.','.','.'],
+    ['P','P','P','P','P','P','P','P'],
+    ['R','N','B','Q','K','B','N','R']
+];
+
+let history = [];
+let selected = null;
+let legalMoves = [];
+let castleRights = { K: true, Q: true, k: true, q: true }; // 入堡權限
+
+// --- 角色換皮：精緻字體圖標 ---
+const icons = {
+    'p':'♟','q':'♛','r':'♜','n':'♞','b':'♝','k':'♚',
+    'P':'♙','Q':'♕','R':'♖','N':'♘','B':'♗','K':'♔'
+};
+
+// --- 更聰明的 AI：權重表 (讓棋子知道站哪裡更強) ---
+const pawnEval = [
+    [0,  0,  0,  0,  0,  0,  0,  0],
+    [50, 50, 50, 50, 50, 50, 50, 50],
+    [10, 10, 20, 30, 30, 20, 10, 10],
+    [5,  5, 10, 25, 25, 10,  5,  5],
+    [0,  0,  0, 20, 20,  0,  0,  0],
+    [5, -5,-10,  0,  0,-10, -5,  5],
+    [5, 10, 10,-20,-20, 10, 10,  5],
+    [0,  0,  0,  0,  0,  0,  0,  0]
+];
+
+function getMoves(r, c, b, checkCastle = true) {
+    const p = b[r][c]; if (p === '.') return [];
+    const type = p.toLowerCase();
+    const moves = [];
+    const inB = (nr, nc) => nr>=0 && nr<8 && nc>=0 && nc<8;
+    const isW = p === p.toUpperCase();
+
+    if (type === 'p') {
+        let dir = isW ? -1 : 1;
+        // 往前走一格
+        if (inB(r+dir, c) && b[r+dir][c] === '.') {
+            moves.push([r+dir, c]);
+            // 兵的初次雙格移動
+            if ((isW && r === 6) || (!isW && r === 1)) {
+                if (b[r+dir*2][c] === '.') moves.push([r+dir*2, c]);
+            }
+        }
+        // 吃子
+        [-1, 1].forEach(dc => {
+            if (inB(r+dir, c+dc) && b[r+dir][c+dc] !== '.') {
+                let targetIsW = b[r+dir][c+dc] === b[r+dir][c+dc].toUpperCase();
+                if (isW !== targetIsW) moves.push([r+dir, c+dc]);
+            }
+        });
+    } else {
+        let dirs = (type==='n')?[[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]:(type==='b')?[[1,1],[1,-1],[-1,1],[-1,-1]]:(type==='r')?[[0,1],[0,-1],[1,0],[-1,0]]:[[1,1],[1,-1],[-1,1],[-1,-1],[0,1],[0,-1],[1,0],[-1,0]];
+        let limit = "nk".includes(type) ? 1 : 8;
+        dirs.forEach(d => {
+            for(let i=1; i<=limit; i++) {
+                let nr=r+d[0]*i, nc=c+d[1]*i;
+                if (!inB(nr, nc)) break;
+                if (b[nr][nc] === '.') moves.push([nr, nc]);
+                else {
+                    let targetIsW = b[nr][nc] === b[nr][nc].toUpperCase();
+                    if (isW !== targetIsW) moves.push([nr, nc]);
+                    break;
+                }
+            }
+        });
+    }
+    
+    // 國王入堡邏輯 (簡單版)
+    if (checkCastle && type === 'k') {
+        if (isW && r === 7 && c === 4) {
+            if (castleRights.K && b[7][5]==='.' && b[7][6]==='.') moves.push([7, 6]);
+            if (castleRights.Q && b[7][1]==='.' && b[7][2]==='.' && b[7][3]==='.') moves.push([7, 2]);
+        }
+    }
+
+    return moves;
+}
+
+function evaluate(b) {
+    let score = 0;
+    const weights = { 'p': 100, 'n': 320, 'b': 330, 'r': 500, 'q': 900, 'k': 20000 };
+    for(let r=0; r<8; r++) {
+        for(let c=0; c<8; c++) {
+            let p = b[r][c]; if(p === '.') continue;
+            let val = weights[p.toLowerCase()];
+            if (p.toLowerCase() === 'p') val += pawnEval[p === p.toLowerCase() ? r : 7-r][c];
+            score += (p === p.toLowerCase()) ? val : -val;
+        }
+    }
+    return score;
+}
+
+function minimax(depth, alpha, beta, isMax, b) {
+    if (depth === 0) return evaluate(b);
+    let moves = [];
+    for(let r=0; r<8; r++) {
+        for(let c=0; c<8; c++) {
+            if (isMax ? (b[r][c] !== '.' && b[r][c] === b[r][c].toLowerCase()) : (b[r][c] !== '.' && b[r][c] === b[r][c].toUpperCase())) {
+                getMoves(r, c, b, false).forEach(m => moves.push({f:[r,c], t:m}));
+            }
+        }
+    }
+    if (isMax) {
+        let v = -Infinity;
+        for(let m of moves) {
+            let tmp = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = b[m.f[0]][m.f[1]]; b[m.f[0]][m.f[1]] = '.';
+            v = Math.max(v, minimax(depth-1, alpha, beta, false, b));
+            b[m.f[0]][m.f[1]] = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = tmp;
+            alpha = Math.max(alpha, v); if (beta <= alpha) break;
+        }
+        return v;
+    } else {
+        let v = Infinity;
+        for(let m of moves) {
+            let tmp = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = b[m.f[0]][m.f[1]]; b[m.f[0]][m.f[1]] = '.';
+            v = Math.min(v, minimax(depth-1, alpha, beta, true, b));
+            b[m.f[0]][m.f[1]] = b[m.t[0]][m.t[1]]; b[m.t[0]][m.t[1]] = tmp;
+            beta = Math.min(beta, v); if (beta <= alpha) break;
+        }
+        return v;
+    }
+}
+
+function aiTurn() {
+    let best = -Infinity, bestM = null;
+    let moves = [];
+    for(let r=0; r<8; r++) for(let c=0; c<8; c++) if(board[r][c] !== '.' && board[r][c] === board[r][c].toLowerCase())
+        getMoves(r, c, board, false).forEach(m => moves.push({f:[r,c], t:m}));
+    
+    // AI 深度加強到 3 (平板性能平衡點)
+    moves.forEach(m => {
+        let tmp = board[m.t[0]][m.t[1]]; board[m.t[0]][m.t[1]] = board[m.f[0]][m.f[1]]; board[m.f[0]][m.f[1]] = '.';
+        let v = minimax(3, -Infinity, Infinity, false, board);
+        board[m.f[0]][m.f[1]] = board[m.t[0]][m.t[1]]; board[m.t[0]][m.t[1]] = tmp;
+        if (v > best) { best = v; bestM = m; }
+    });
+
+    if (bestM) {
+        board[bestM.t[0]][bestM.t[1]] = board[bestM.f[0]][bestM.f[1]]; board[bestM.f[0]][bestM.f[1]] = '.';
+    }
+    draw();
+    document.getElementById('status').innerText = "您的回合";
+}
+
+function draw() {
+    ctx.clearRect(0,0,480,480);
+    for (let r=0; r<8; r++) {
+        for (let c=0; c<8; c++) {
+            ctx.fillStyle = (r+c)%2===0 ? "#f0d9b5" : "#b58863";
+            ctx.fillRect(c*size, r*size, size, size);
+            
+            if (selected && selected.r === r && selected.c === c) {
+                ctx.fillStyle = "rgba(255, 255, 0, 0.4)"; ctx.fillRect(c*size, r*size, size, size);
+            }
+
+            let p = board[r][c];
+            if (p !== '.') {
+                ctx.shadowBlur = 2; ctx.shadowColor = "black";
+                ctx.fillStyle = (p === p.toUpperCase()) ? "#fff" : "#000";
+                ctx.font = "46px Serif"; ctx.textAlign = "center";
+                ctx.fillText(icons[p], c*size+size/2, r*size+size/2+15);
+                ctx.shadowBlur = 0;
+            }
+        }
+    }
+    legalMoves.forEach(m => {
+        ctx.beginPath(); ctx.arc(m[1]*size+size/2, m[0]*size+size/2, 6, 0, Math.PI*2);
+        ctx.fillStyle = "rgba(0,0,0,0.15)"; ctx.fill();
+    });
+}
+
+function undoMove() {
+    if (history.length > 0) {
+        board = history.pop();
+        draw();
+    }
+}
+
+canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const touch = e.touches[0];
+    const x = touch.clientX - rect.left, y = touch.clientY - rect.top;
+    const scale = 480 / rect.width;
+    const c = Math.floor((x * scale) / size), r = Math.floor((y * scale) / size);
+
+    if (selected && legalMoves.some(m => m[0] === r && m[1] === c)) {
+        history.push(JSON.parse(JSON.stringify(board)));
+        
+        // 處理入堡移動車
+        if (board[selected.r][selected.c] === 'K') {
+            if (c - selected.c === 2) { board[7][5] = 'R'; board[7][7] = '.'; }
+            if (c - selected.c === -2) { board[7][3] = 'R'; board[7][0] = '.'; }
+            castleRights.K = castleRights.Q = false;
+        }
+
+        board[r][c] = board[selected.r][selected.c];
+        board[selected.r][selected.c] = '.';
+        selected = null; legalMoves = [];
+        draw();
+        document.getElementById('status').innerText = "AI 正在思考...";
+        setTimeout(aiTurn, 500);
+    } else if (board[r][c] !== '.' && board[r][c] === board[r][c].toUpperCase()) {
+        selected = {r, c};
+        legalMoves = getMoves(r, c, board);
+        draw();
+    }
+});
+
+draw();
+</script>
+</body>
+</html>
